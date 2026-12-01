@@ -141,6 +141,7 @@ namespace QuotaFloat
         {
             if (dockedEdge == EdgeMetrics.DockNone) return;
             if (hide && !cfg.EdgeHide) return;
+            if (hide) revealRefreshTimer.Stop();
             SetHighResolutionTimer(true);
             hiddenHoverStart = DateTime.MinValue;
             Point target = hide ? HiddenLocation() : VisibleLocation();
@@ -183,7 +184,7 @@ namespace QuotaFloat
                 EnsureEquationWidth();
             }
             StartSlide(false);
-            RefreshIfStaleOnReveal();
+            if (!slideAnimating) CompleteRevealPanel();
         }
 
         private void HideEdge()
@@ -215,6 +216,7 @@ namespace QuotaFloat
                         pendingEquationWidth = false;
                         EnsureEquationWidth();
                     }
+                    CompleteRevealPanel();
                 }
                 SyncHighResolutionTimer();
                 Invalidate();
@@ -240,6 +242,7 @@ namespace QuotaFloat
                     Location = VisibleLocation();
                     edgeHidden = false;
                 }
+                ApplyPendingPanel();
                 hiddenHoverStart = DateTime.MinValue;
                 hideNotBefore = DateTime.MinValue;
                 hintAlpha = 0f;
@@ -267,7 +270,12 @@ namespace QuotaFloat
         private void EnsureEdgeVisible()
         {
             if (dockedEdge == EdgeMetrics.DockNone) return;
-            if (!edgeHidden && !(slideAnimating && slideOutTarget)) return;
+            if (!edgeHidden && !slideAnimating)
+            {
+                ApplyPendingPanel();
+                return;
+            }
+            if (slideAnimating && !slideOutTarget) return;
             slideTimer.Stop();
             slideAnimating = false;
             slideOutTarget = false;
@@ -276,6 +284,7 @@ namespace QuotaFloat
             hideNotBefore = DateTime.MinValue;
             hintAlpha = 0f;
             Location = VisibleLocation();
+            ApplyPendingPanel();
             lastInside = DateTime.UtcNow;
             SyncHighResolutionTimer();
             Invalidate();
@@ -295,8 +304,11 @@ namespace QuotaFloat
 
         private bool HasOpenCodeEdgeUsage()
         {
-            return cfg.ShowOpenCode && row5h.Configured &&
-                   row5h.Error.Length == 0 && row5h.Remaining >= 0;
+            if (!cfg.ShowOpenCode) return false;
+            if (edgeHidden && pendingGoState != null)
+                return pendingGoState.Configured && pendingGoState.Ok &&
+                    pendingGoState.Rolling.HasData;
+            return row5h.Configured && row5h.Error.Length == 0 && row5h.Remaining >= 0;
         }
 
         private bool HasDeepSeekEdgeUsage()
@@ -307,7 +319,15 @@ namespace QuotaFloat
         private int EdgeDisplayPercent()
         {
             if (HasOpenCodeEdgeUsage())
+            {
+                if (edgeHidden && pendingGoState != null)
+                {
+                    if (pendingGoState.Rolling.RateLimited) return 0;
+                    return Math.Max(0, Math.Min(UiMetrics.PercentMax,
+                        UiMetrics.PercentMax - pendingGoState.Rolling.Used));
+                }
                 return row5h.RateLimited ? 0 : Math.Max(0, Math.Min(UiMetrics.PercentMax, row5h.Remaining));
+            }
             if (HasDeepSeekEdgeUsage())
             {
                 float remaining;
@@ -323,7 +343,14 @@ namespace QuotaFloat
         private Color EdgeDisplayColor()
         {
             if (HasOpenCodeEdgeUsage())
+            {
+                if (edgeHidden && pendingGoState != null)
+                {
+                    int remaining = UiMetrics.PercentMax - pendingGoState.Rolling.Used;
+                    return pendingGoState.Rolling.RateLimited ? Palette.Red : Ui.LevelColor(remaining);
+                }
                 return row5h.RateLimited ? Palette.Red : Ui.LevelColor(row5h.Remaining);
+            }
             if (HasDeepSeekEdgeUsage()) return Palette.Blue;
             return Palette.Sub;
         }

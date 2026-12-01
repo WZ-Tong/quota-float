@@ -1175,6 +1175,7 @@ namespace QuotaFloat
         private readonly Timer barTimer;
         private readonly Timer edgeTimer;
         private readonly Timer slideTimer;
+        private readonly Timer revealRefreshTimer;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly Label dsTitle;
         private readonly Label goTitle;
@@ -1208,6 +1209,9 @@ namespace QuotaFloat
         private int openCodeRequestVersion;
         private System.Threading.CancellationTokenSource deepSeekCancellation;
         private System.Threading.CancellationTokenSource openCodeCancellation;
+        private DeepSeekState pendingDeepSeekState;
+        private GoState pendingGoState;
+        private bool pendingGoStale;
         private int deepSeekFailureCount;
         private int openCodeFailureCount;
         private DateTime? deepSeekLastSuccess;
@@ -1515,6 +1519,14 @@ namespace QuotaFloat
             slideTimer = new Timer();
             slideTimer.Interval = frameIntervalMilliseconds;
             slideTimer.Tick += delegate { TickSlide(); };
+
+            revealRefreshTimer = new Timer();
+            revealRefreshTimer.Interval = Timing.RevealRefreshDelayMilliseconds;
+            revealRefreshTimer.Tick += delegate
+            {
+                revealRefreshTimer.Stop();
+                RefreshIfStaleOnReveal();
+            };
         }
 
         private ContextMenuStrip CreateMenu()
@@ -2206,6 +2218,7 @@ namespace QuotaFloat
         {
             if (dockedEdge == EdgeMetrics.DockNone) return;
             if (hide && !cfg.EdgeHide) return;
+            if (hide) revealRefreshTimer.Stop();
             SetHighResolutionTimer(true);
             hiddenHoverStart = DateTime.MinValue;
             Point target = hide ? HiddenLocation() : VisibleLocation();
@@ -2248,7 +2261,7 @@ namespace QuotaFloat
                 EnsureEquationWidth();
             }
             StartSlide(false);
-            RefreshIfStaleOnReveal();
+            if (!slideAnimating) CompleteRevealPanel();
         }
 
         private void HideEdge()
@@ -2280,6 +2293,7 @@ namespace QuotaFloat
                         pendingEquationWidth = false;
                         EnsureEquationWidth();
                     }
+                    CompleteRevealPanel();
                 }
                 SyncHighResolutionTimer();
                 Invalidate();
@@ -2305,6 +2319,7 @@ namespace QuotaFloat
                     Location = VisibleLocation();
                     edgeHidden = false;
                 }
+                ApplyPendingPanel();
                 hiddenHoverStart = DateTime.MinValue;
                 hideNotBefore = DateTime.MinValue;
                 hintAlpha = 0f;
@@ -2332,7 +2347,12 @@ namespace QuotaFloat
         private void EnsureEdgeVisible()
         {
             if (dockedEdge == EdgeMetrics.DockNone) return;
-            if (!edgeHidden && !(slideAnimating && slideOutTarget)) return;
+            if (!edgeHidden && !slideAnimating)
+            {
+                ApplyPendingPanel();
+                return;
+            }
+            if (slideAnimating && !slideOutTarget) return;
             slideTimer.Stop();
             slideAnimating = false;
             slideOutTarget = false;
@@ -2341,6 +2361,7 @@ namespace QuotaFloat
             hideNotBefore = DateTime.MinValue;
             hintAlpha = 0f;
             Location = VisibleLocation();
+            ApplyPendingPanel();
             lastInside = DateTime.UtcNow;
             SyncHighResolutionTimer();
             Invalidate();
@@ -2360,8 +2381,11 @@ namespace QuotaFloat
 
         private bool HasOpenCodeEdgeUsage()
         {
-            return cfg.ShowOpenCode && row5h.Configured &&
-                   row5h.Error.Length == 0 && row5h.Remaining >= 0;
+            if (!cfg.ShowOpenCode) return false;
+            if (edgeHidden && pendingGoState != null)
+                return pendingGoState.Configured && pendingGoState.Ok &&
+                    pendingGoState.Rolling.HasData;
+            return row5h.Configured && row5h.Error.Length == 0 && row5h.Remaining >= 0;
         }
 
         private bool HasDeepSeekEdgeUsage()
@@ -2372,7 +2396,15 @@ namespace QuotaFloat
         private int EdgeDisplayPercent()
         {
             if (HasOpenCodeEdgeUsage())
+            {
+                if (edgeHidden && pendingGoState != null)
+                {
+                    if (pendingGoState.Rolling.RateLimited) return 0;
+                    return Math.Max(0, Math.Min(UiMetrics.PercentMax,
+                        UiMetrics.PercentMax - pendingGoState.Rolling.Used));
+                }
                 return row5h.RateLimited ? 0 : Math.Max(0, Math.Min(UiMetrics.PercentMax, row5h.Remaining));
+            }
             if (HasDeepSeekEdgeUsage())
             {
                 float remaining;
@@ -2388,7 +2420,14 @@ namespace QuotaFloat
         private Color EdgeDisplayColor()
         {
             if (HasOpenCodeEdgeUsage())
+            {
+                if (edgeHidden && pendingGoState != null)
+                {
+                    int remaining = UiMetrics.PercentMax - pendingGoState.Rolling.Used;
+                    return pendingGoState.Rolling.RateLimited ? Palette.Red : Ui.LevelColor(remaining);
+                }
                 return row5h.RateLimited ? Palette.Red : Ui.LevelColor(row5h.Remaining);
+            }
             if (HasDeepSeekEdgeUsage()) return Palette.Blue;
             return Palette.Sub;
         }
@@ -2652,6 +2691,7 @@ namespace QuotaFloat
             }
             deepSeekRequestVersion++;
             deepSeekFailureCount = 0;
+            pendingDeepSeekState = null;
             fetchingDeepSeek = false;
             dsRefreshButton.SetBusy(false, clock.ElapsedMilliseconds);
             UpdateFetchUi();
@@ -2669,6 +2709,8 @@ namespace QuotaFloat
             }
             openCodeRequestVersion++;
             openCodeFailureCount = 0;
+            pendingGoState = null;
+            pendingGoStale = false;
             fetchingOpenCode = false;
             goRefreshButton.SetBusy(false, clock.ElapsedMilliseconds);
             UpdateFetchUi();
@@ -2703,6 +2745,11 @@ namespace QuotaFloat
             return text;
         }
 
+        private bool DeferPanelUpdates()
+        {
+            return dockedEdge != EdgeMetrics.DockNone && (edgeHidden || slideAnimating);
+        }
+
         private void ApplyDeepSeek(DeepSeekState ds)
         {
             if (IsDisposed) return;
@@ -2710,39 +2757,25 @@ namespace QuotaFloat
             lastDeepSeekFetchStamp = clock.ElapsedTicks;
             dsRefreshButton.SetBusy(false, clock.ElapsedMilliseconds);
             UpdateFetchUi();
+
             if (!ds.Configured)
+            {
                 deepSeekFailureCount = 0;
+                lastDeepSeekBalanceKnown = false;
+            }
             else if (!ds.Ok)
+            {
                 deepSeekFailureCount++;
+                lastDeepSeekBalanceKnown = false;
+            }
             else
             {
                 deepSeekFailureCount = 0;
                 deepSeekLastSuccess = DateTime.Now;
                 cfg.DeepSeekCacheUtcTicks = DateTime.UtcNow.Ticks;
-            }
-
-            if (!ds.Configured)
-            {
-                if (editingField != UiMetrics.EquationFieldNone) EndEdit(false);
-                lastDeepSeekBalanceKnown = false;
-                deepSeekStatus.Text = Strings.NotConfiguredHint;
-                deepSeekStatus.ForeColor = Palette.Sub;
-                UpdateDisplay();
-            }
-            else if (!ds.Ok)
-            {
-                if (editingField != UiMetrics.EquationFieldNone) EndEdit(false);
-                lastDeepSeekBalanceKnown = false;
-                deepSeekStatus.Text = ds.Error;
-                deepSeekStatus.ForeColor = Palette.Red;
-                UpdateDisplay();
-            }
-            else
-            {
                 lastDeepSeekBalance = ds.Total;
                 lastDeepSeekCurrency = ds.Currency;
                 lastDeepSeekBalanceKnown = true;
-
                 cfg.DeepSeekBalance = ds.Total;
                 cfg.DeepSeekCurrency = ds.Currency;
                 cfg.DeepSeekBalanceKnown = true;
@@ -2750,7 +2783,38 @@ namespace QuotaFloat
                     ? Math.Max(0m, cfg.DeepSeekTotal - ds.Total)
                     : 0m;
                 cfg.Save();
+            }
 
+            UpdateFetchTooltips();
+            if (DeferPanelUpdates())
+            {
+                pendingDeepSeekState = ds;
+                if (edgeHidden || hintAlpha > 0f) Invalidate();
+                return;
+            }
+
+            DisplayDeepSeekPanel(ds);
+            if (edgeHidden || hintAlpha > 0f) Invalidate();
+        }
+
+        private void DisplayDeepSeekPanel(DeepSeekState ds)
+        {
+            if (!ds.Configured)
+            {
+                if (editingField != UiMetrics.EquationFieldNone) EndEdit(false);
+                deepSeekStatus.Text = Strings.NotConfiguredHint;
+                deepSeekStatus.ForeColor = Palette.Sub;
+                UpdateDisplay();
+            }
+            else if (!ds.Ok)
+            {
+                if (editingField != UiMetrics.EquationFieldNone) EndEdit(false);
+                deepSeekStatus.Text = ds.Error;
+                deepSeekStatus.ForeColor = Palette.Red;
+                UpdateDisplay();
+            }
+            else
+            {
                 if (editingField != UiMetrics.EquationFieldNone && cfg.EquationEnabled)
                 {
                     string sym = CurrencySymbol(ds.Currency);
@@ -2761,9 +2825,6 @@ namespace QuotaFloat
                     UpdateDisplay();
                 }
             }
-
-            UpdateFetchTooltips();
-            if (edgeHidden || hintAlpha > 0f) Invalidate();
         }
 
         private void ApplyOpenCode(GoState go)
@@ -2775,39 +2836,77 @@ namespace QuotaFloat
             UpdateFetchUi();
 
             if (!go.Configured)
-            {
                 openCodeFailureCount = 0;
-                ApplyRow(row5h, go, go.Rolling, false);
-                ApplyRow(rowWeek, go, go.Weekly, false);
-                ApplyRow(rowMonth, go, go.Monthly, false);
-            }
             else if (!go.Ok)
-            {
                 openCodeFailureCount++;
-                if (cfg.OpenCodeCacheKnown)
-                {
-                    GoState cached = CachedOpenCodeState();
-                    ApplyCachedOpenCodeRows(cached);
-                }
-                else
-                {
-                    ApplyRow(row5h, go, go.Rolling, false);
-                    ApplyRow(rowWeek, go, go.Weekly, false);
-                    ApplyRow(rowMonth, go, go.Monthly, false);
-                }
-            }
             else
             {
                 openCodeFailureCount = 0;
                 openCodeLastSuccess = DateTime.Now;
                 CacheOpenCode(go);
-                ApplyRow(row5h, go, go.Rolling, false);
-                ApplyRow(rowWeek, go, go.Weekly, false);
-                ApplyRow(rowMonth, go, go.Monthly, false);
+            }
+
+            GoState display = go;
+            bool stale = false;
+            if (go.Configured && !go.Ok && cfg.OpenCodeCacheKnown)
+            {
+                display = CachedOpenCodeState();
+                stale = true;
             }
 
             UpdateFetchTooltips();
+            if (DeferPanelUpdates())
+            {
+                pendingGoState = display;
+                pendingGoStale = stale;
+                if (edgeHidden || hintAlpha > 0f) Invalidate();
+                return;
+            }
+
+            DisplayOpenCodePanel(display, stale);
             if (edgeHidden || hintAlpha > 0f) Invalidate();
+        }
+
+        private void DisplayOpenCodePanel(GoState display, bool stale)
+        {
+            ApplyRow(row5h, display, display.Rolling, stale);
+            ApplyRow(rowWeek, display, display.Weekly, stale);
+            ApplyRow(rowMonth, display, display.Monthly, stale);
+        }
+
+        private bool ApplyPendingPanel()
+        {
+            bool applied = false;
+            if (pendingDeepSeekState != null)
+            {
+                DeepSeekState ds = pendingDeepSeekState;
+                pendingDeepSeekState = null;
+                DisplayDeepSeekPanel(ds);
+                applied = true;
+            }
+            if (pendingGoState != null)
+            {
+                GoState go = pendingGoState;
+                bool stale = pendingGoStale;
+                pendingGoState = null;
+                pendingGoStale = false;
+                DisplayOpenCodePanel(go, stale);
+                applied = true;
+            }
+            return applied;
+        }
+
+        private void CompleteRevealPanel()
+        {
+            if (ApplyPendingPanel())
+            {
+                revealRefreshTimer.Stop();
+                revealRefreshTimer.Start();
+            }
+            else
+            {
+                RefreshIfStaleOnReveal();
+            }
         }
 
         private static string CurrencySymbol(string currency)
@@ -3115,6 +3214,8 @@ namespace QuotaFloat
 
         private void StartDueFetches()
         {
+            if (slideAnimating || (revealRefreshTimer != null && revealRefreshTimer.Enabled))
+                return;
             if (cfg.DeepSeekKey.Length > 0 && !fetchingDeepSeek &&
                 SecondsSince(lastDeepSeekFetchStamp) >= EffectiveFetchSeconds(deepSeekFailureCount))
                 StartDeepSeekFetch();
@@ -3921,6 +4022,7 @@ namespace QuotaFloat
             barTimer.Stop();
             edgeTimer.Stop();
             slideTimer.Stop();
+            revealRefreshTimer.Stop();
             SetHighResolutionTimer(false);
             tips.Dispose();
             base.OnFormClosing(e);
@@ -4168,6 +4270,7 @@ namespace QuotaFloat
         public const int VisibleRefreshSeconds = 120;
         public const int HiddenRefreshSeconds = 1800;
         public const int RevealRefreshMinAgeSeconds = 45;
+        public const int RevealRefreshDelayMilliseconds = DataBarAnimationMilliseconds + 40;
         public const int RetryBaseSeconds = 30;
         public const int RetryShiftLimit = 8;
 

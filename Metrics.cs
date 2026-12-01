@@ -142,6 +142,7 @@ namespace QuotaFloat
         public const int VisibleRefreshSeconds = 120;
         public const int HiddenRefreshSeconds = 1800;
         public const int RevealRefreshMinAgeSeconds = 45;
+        public const int RevealRefreshDelayMilliseconds = DataBarAnimationMilliseconds + 40;
         public const int RetryBaseSeconds = 30;
         public const int RetryShiftLimit = 8;
 

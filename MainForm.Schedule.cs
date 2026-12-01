@@ -86,6 +86,8 @@ namespace QuotaFloat
 
         private void StartDueFetches()
         {
+            if (slideAnimating || (revealRefreshTimer != null && revealRefreshTimer.Enabled))
+                return;
             if (cfg.DeepSeekKey.Length > 0 && !fetchingDeepSeek &&
                 SecondsSince(lastDeepSeekFetchStamp) >= EffectiveFetchSeconds(deepSeekFailureCount))
                 StartDeepSeekFetch();

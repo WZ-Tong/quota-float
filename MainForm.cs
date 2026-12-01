@@ -42,6 +42,7 @@ namespace QuotaFloat
         private readonly Timer barTimer;
         private readonly Timer edgeTimer;
         private readonly Timer slideTimer;
+        private readonly Timer revealRefreshTimer;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly Label dsTitle;
         private readonly Label goTitle;
@@ -75,6 +76,9 @@ namespace QuotaFloat
         private int openCodeRequestVersion;
         private System.Threading.CancellationTokenSource deepSeekCancellation;
         private System.Threading.CancellationTokenSource openCodeCancellation;
+        private DeepSeekState pendingDeepSeekState;
+        private GoState pendingGoState;
+        private bool pendingGoStale;
         private int deepSeekFailureCount;
         private int openCodeFailureCount;
         private DateTime? deepSeekLastSuccess;
@@ -382,6 +386,14 @@ namespace QuotaFloat
             slideTimer = new Timer();
             slideTimer.Interval = frameIntervalMilliseconds;
             slideTimer.Tick += delegate { TickSlide(); };
+
+            revealRefreshTimer = new Timer();
+            revealRefreshTimer.Interval = Timing.RevealRefreshDelayMilliseconds;
+            revealRefreshTimer.Tick += delegate
+            {
+                revealRefreshTimer.Stop();
+                RefreshIfStaleOnReveal();
+            };
         }
 
         private ContextMenuStrip CreateMenu()

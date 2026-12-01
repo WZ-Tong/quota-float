@@ -139,6 +139,7 @@ namespace QuotaFloat
             }
             deepSeekRequestVersion++;
             deepSeekFailureCount = 0;
+            pendingDeepSeekState = null;
             fetchingDeepSeek = false;
             dsRefreshButton.SetBusy(false, clock.ElapsedMilliseconds);
             UpdateFetchUi();
@@ -156,6 +157,8 @@ namespace QuotaFloat
             }
             openCodeRequestVersion++;
             openCodeFailureCount = 0;
+            pendingGoState = null;
+            pendingGoStale = false;
             fetchingOpenCode = false;
             goRefreshButton.SetBusy(false, clock.ElapsedMilliseconds);
             UpdateFetchUi();
@@ -190,6 +193,11 @@ namespace QuotaFloat
             return text;
         }
 
+        private bool DeferPanelUpdates()
+        {
+            return dockedEdge != EdgeMetrics.DockNone && (edgeHidden || slideAnimating);
+        }
+
         private void ApplyDeepSeek(DeepSeekState ds)
         {
             if (IsDisposed) return;
@@ -197,39 +205,25 @@ namespace QuotaFloat
             lastDeepSeekFetchStamp = clock.ElapsedTicks;
             dsRefreshButton.SetBusy(false, clock.ElapsedMilliseconds);
             UpdateFetchUi();
+
             if (!ds.Configured)
+            {
                 deepSeekFailureCount = 0;
+                lastDeepSeekBalanceKnown = false;
+            }
             else if (!ds.Ok)
+            {
                 deepSeekFailureCount++;
+                lastDeepSeekBalanceKnown = false;
+            }
             else
             {
                 deepSeekFailureCount = 0;
                 deepSeekLastSuccess = DateTime.Now;
                 cfg.DeepSeekCacheUtcTicks = DateTime.UtcNow.Ticks;
-            }
-
-            if (!ds.Configured)
-            {
-                if (editingField != UiMetrics.EquationFieldNone) EndEdit(false);
-                lastDeepSeekBalanceKnown = false;
-                deepSeekStatus.Text = Strings.NotConfiguredHint;
-                deepSeekStatus.ForeColor = Palette.Sub;
-                UpdateDisplay();
-            }
-            else if (!ds.Ok)
-            {
-                if (editingField != UiMetrics.EquationFieldNone) EndEdit(false);
-                lastDeepSeekBalanceKnown = false;
-                deepSeekStatus.Text = ds.Error;
-                deepSeekStatus.ForeColor = Palette.Red;
-                UpdateDisplay();
-            }
-            else
-            {
                 lastDeepSeekBalance = ds.Total;
                 lastDeepSeekCurrency = ds.Currency;
                 lastDeepSeekBalanceKnown = true;
-
                 cfg.DeepSeekBalance = ds.Total;
                 cfg.DeepSeekCurrency = ds.Currency;
                 cfg.DeepSeekBalanceKnown = true;
@@ -237,7 +231,38 @@ namespace QuotaFloat
                     ? Math.Max(0m, cfg.DeepSeekTotal - ds.Total)
                     : 0m;
                 cfg.Save();
+            }
 
+            UpdateFetchTooltips();
+            if (DeferPanelUpdates())
+            {
+                pendingDeepSeekState = ds;
+                if (edgeHidden || hintAlpha > 0f) Invalidate();
+                return;
+            }
+
+            DisplayDeepSeekPanel(ds);
+            if (edgeHidden || hintAlpha > 0f) Invalidate();
+        }
+
+        private void DisplayDeepSeekPanel(DeepSeekState ds)
+        {
+            if (!ds.Configured)
+            {
+                if (editingField != UiMetrics.EquationFieldNone) EndEdit(false);
+                deepSeekStatus.Text = Strings.NotConfiguredHint;
+                deepSeekStatus.ForeColor = Palette.Sub;
+                UpdateDisplay();
+            }
+            else if (!ds.Ok)
+            {
+                if (editingField != UiMetrics.EquationFieldNone) EndEdit(false);
+                deepSeekStatus.Text = ds.Error;
+                deepSeekStatus.ForeColor = Palette.Red;
+                UpdateDisplay();
+            }
+            else
+            {
                 if (editingField != UiMetrics.EquationFieldNone && cfg.EquationEnabled)
                 {
                     string sym = CurrencySymbol(ds.Currency);
@@ -248,9 +273,6 @@ namespace QuotaFloat
                     UpdateDisplay();
                 }
             }
-
-            UpdateFetchTooltips();
-            if (edgeHidden || hintAlpha > 0f) Invalidate();
         }
 
         private void ApplyOpenCode(GoState go)
@@ -262,39 +284,77 @@ namespace QuotaFloat
             UpdateFetchUi();
 
             if (!go.Configured)
-            {
                 openCodeFailureCount = 0;
-                ApplyRow(row5h, go, go.Rolling, false);
-                ApplyRow(rowWeek, go, go.Weekly, false);
-                ApplyRow(rowMonth, go, go.Monthly, false);
-            }
             else if (!go.Ok)
-            {
                 openCodeFailureCount++;
-                if (cfg.OpenCodeCacheKnown)
-                {
-                    GoState cached = CachedOpenCodeState();
-                    ApplyCachedOpenCodeRows(cached);
-                }
-                else
-                {
-                    ApplyRow(row5h, go, go.Rolling, false);
-                    ApplyRow(rowWeek, go, go.Weekly, false);
-                    ApplyRow(rowMonth, go, go.Monthly, false);
-                }
-            }
             else
             {
                 openCodeFailureCount = 0;
                 openCodeLastSuccess = DateTime.Now;
                 CacheOpenCode(go);
-                ApplyRow(row5h, go, go.Rolling, false);
-                ApplyRow(rowWeek, go, go.Weekly, false);
-                ApplyRow(rowMonth, go, go.Monthly, false);
+            }
+
+            GoState display = go;
+            bool stale = false;
+            if (go.Configured && !go.Ok && cfg.OpenCodeCacheKnown)
+            {
+                display = CachedOpenCodeState();
+                stale = true;
             }
 
             UpdateFetchTooltips();
+            if (DeferPanelUpdates())
+            {
+                pendingGoState = display;
+                pendingGoStale = stale;
+                if (edgeHidden || hintAlpha > 0f) Invalidate();
+                return;
+            }
+
+            DisplayOpenCodePanel(display, stale);
             if (edgeHidden || hintAlpha > 0f) Invalidate();
+        }
+
+        private void DisplayOpenCodePanel(GoState display, bool stale)
+        {
+            ApplyRow(row5h, display, display.Rolling, stale);
+            ApplyRow(rowWeek, display, display.Weekly, stale);
+            ApplyRow(rowMonth, display, display.Monthly, stale);
+        }
+
+        private bool ApplyPendingPanel()
+        {
+            bool applied = false;
+            if (pendingDeepSeekState != null)
+            {
+                DeepSeekState ds = pendingDeepSeekState;
+                pendingDeepSeekState = null;
+                DisplayDeepSeekPanel(ds);
+                applied = true;
+            }
+            if (pendingGoState != null)
+            {
+                GoState go = pendingGoState;
+                bool stale = pendingGoStale;
+                pendingGoState = null;
+                pendingGoStale = false;
+                DisplayOpenCodePanel(go, stale);
+                applied = true;
+            }
+            return applied;
+        }
+
+        private void CompleteRevealPanel()
+        {
+            if (ApplyPendingPanel())
+            {
+                revealRefreshTimer.Stop();
+                revealRefreshTimer.Start();
+            }
+            else
+            {
+                RefreshIfStaleOnReveal();
+            }
         }
 
         private static string CurrencySymbol(string currency)

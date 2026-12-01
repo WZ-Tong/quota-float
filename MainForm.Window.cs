@@ -300,6 +300,7 @@ namespace QuotaFloat
             barTimer.Stop();
             edgeTimer.Stop();
             slideTimer.Stop();
+            revealRefreshTimer.Stop();
             SetHighResolutionTimer(false);
             tips.Dispose();
             base.OnFormClosing(e);
