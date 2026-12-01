@@ -16,7 +16,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ./build.ps1 -Configuration D
 powershell -NoProfile -ExecutionPolicy Bypass -File ./build.ps1 -ExportOnly
 powershell -NoProfile -ExecutionPolicy Bypass -File ./regression.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File ./verify.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File ./verify.ps1 -Tag v1.3.0 -CheckRemote
+powershell -NoProfile -ExecutionPolicy Bypass -File ./verify.ps1 -Tag v1.3.1 -CheckRemote
 ```
 
 - 构建前若程序正在运行，需要先退出，否则 exe 被占用。
@@ -69,7 +69,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ./verify.ps1 -Tag v1.3.0 -Ch
 
 ## Behavior constraints
 
-- 展开刷新 120 秒，贴边收起 1800 秒；失败按 30/60/120/240/480/600 秒退避。
+- 展开刷新 120 秒，贴边收起 1800 秒；连续失败按 30/60/120/240/480/960 秒指数退避，且不超过当前刷新间隔。
 - 贴边期间主面板数值冻结，后台结果只更新边缘指示；展开后先动画应用待显示快照，再按独立计时决定联网刷新。
 - DeepSeek/OpenCode 独立刷新；请求代次必须防止旧结果覆盖新 Key 的数据。
 - OpenCode 成功结果缓存；启动/断网时显示旧数据并标记“已过期”。
