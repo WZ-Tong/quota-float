@@ -101,9 +101,9 @@ try {
         Write-Host $out
         throw "Hide failed: $($lines[2])"
     }
-    if ($lines[2] -notmatch "interval=600") {
+    if ($lines[2] -notmatch "interval=1800") {
         Write-Host $out
-        throw "Hidden refresh interval is not 600s: $($lines[2])"
+        throw "Hidden refresh interval is not 1800s: $($lines[2])"
     }
     if ($lines[2] -notmatch "highres=off") {
         Write-Host $out
@@ -184,7 +184,7 @@ try {
         throw "Refresh policy snapshot is missing."
     }
     $expectedPolicy = @{ v0 = 120; v1 = 30; v2 = 60; v3 = 120; v4 = 120;
-                         h0 = 600; h1 = 30; h2 = 60; h3 = 120; h4 = 240 }
+                         h0 = 1800; h1 = 30; h2 = 60; h3 = 120; h4 = 240 }
     foreach ($key in $expectedPolicy.Keys) {
         if ($policies[0] -notmatch ($key + '=(\d+)')) {
             Write-Host $out
